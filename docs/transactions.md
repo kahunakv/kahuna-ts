@@ -91,6 +91,47 @@ await using session = await client.beginTransaction({
 - A yielding session cannot take prefix locks or range locks.
 - Scripts cannot use this option.
 
+## Read-modify-write contention
+
+These options help an optimistic session that reads a key and then writes the same
+key, while other sessions write that key too.
+
+A first read of a key can find a live write intent of another session. Without a
+wait, the read returns the committed value that the other session is about to
+replace. The later write can then commit only if the other session rolls back.
+`intentWait` lets the read wait for the intent to go away, and then read the new
+value:
+
+```ts
+await client.withTransaction({ locking: 'optimistic' }, async (session) => {
+  const stock = await session.get('items/9', {
+    intentWait: { limitMs: 200, holdsLocks: false },
+  });
+  await session.set('items/9', stock.valueAsNumber() - 1, { abortWhenDoomed: true });
+  await session.commit();
+});
+```
+
+- `limitMs` is the maximum wait. The server also caps it. At the limit, the read
+  answers as a read without the wait does.
+- Set `holdsLocks` to `true` when the session already holds a write intent or a
+  lock on another key. Then a younger session does not wait for an older one, so
+  two sessions cannot wait on each other.
+- The wait applies only to the first read of a key in a session with no snapshot.
+- A node that does not know the option does not wait.
+
+Two options of `session.set` make a write that cannot commit fail at once with
+`aborted`, instead of after a retry loop. `withTransaction` then starts a new
+attempt.
+
+- `abortWhenDoomed`: the set fails when a live intent of another session refuses
+  it and this session already read the key.
+- `yieldToOlderReaders`: the set fails when an older session read the key and is
+  still running. The older session can then commit. This option is experimental.
+
+Both options apply to `session.set` only, and the server ignores them outside a
+transaction.
+
 ## Commit timestamp and origin
 
 `commitWithTimestamp` commits and returns the commit timestamp. Every write of the

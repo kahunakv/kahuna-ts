@@ -17,6 +17,40 @@ import type { HlcTimestamp } from './hlc.js';
 export type ValueInput = string | Uint8Array | null;
 
 /**
+ * Lets the first transactional read of a key wait for a live write intent of another
+ * transaction. A write intent is the provisional write a transaction stages on a key
+ * before it commits.
+ *
+ * Without the wait, such a read pins the revision that the other transaction is
+ * about to replace. A later write of the key by the reading transaction can then
+ * commit only if the other transaction rolls back. With the wait, the read stops on
+ * the server and runs again when the intent goes away: the holder commits, rolls
+ * back, or its lease ends. The client does not poll.
+ *
+ * The wait applies only to a read in a transaction with no read timestamp, of a key
+ * the transaction did not read or write before. In each of these cases the read
+ * answers as a read without the wait does:
+ *
+ * - The wait reaches `limitMs`. The server also caps the wait.
+ * - Too many reads already wait on the key or on the node.
+ * - `holdsLocks` is true and the reading transaction is younger than the holder.
+ *
+ * Use the wait for a read that the transaction follows with a write of the same key.
+ */
+export interface KeyValueIntentWait {
+  /** The maximum milliseconds the read waits. Zero or less turns the wait off. */
+  readonly limitMs: number;
+  /**
+   * Whether the reading transaction already holds a write intent or a lock on any
+   * key. The server cannot see the other keys of the transaction, so the caller
+   * states it. A wrong value costs performance only. `true` when the correct value
+   * is `false` gives up a wait the read could take. `false` when the correct value
+   * is `true` can make two transactions wait on each other until the limit.
+   */
+  readonly holdsLocks: boolean;
+}
+
+/**
  * Advisory routing hint a response carries.
  *
  * A hint never changes an outcome. The node that receives a request resolves the
@@ -185,6 +219,20 @@ function randomSafeInteger(): number {
 
 export function isOperationIdEmpty(id: OperationId | undefined): boolean {
   return id === undefined || (id.high === 0 && id.low === 0);
+}
+
+const MAX_INT32 = 2_147_483_647;
+
+/**
+ * The wire limit of an intent wait, in whole milliseconds. Zero means "no wait".
+ * The wire field is a 32-bit integer, so a larger limit is capped. The server caps
+ * the wait again with its own maximum.
+ */
+export function intentWaitLimit(wait: KeyValueIntentWait | undefined): number {
+  const limitMs = wait?.limitMs ?? 0;
+  if (!Number.isFinite(limitMs)) return limitMs > 0 ? MAX_INT32 : 0;
+  if (limitMs < 1) return 0;
+  return Math.min(Math.trunc(limitMs), MAX_INT32);
 }
 
 /** Everything a transactional call needs beyond its own arguments. */

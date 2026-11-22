@@ -50,6 +50,7 @@ import type {
   ClusterPlacement,
   DeleteManyItem,
   ExtendOutcome,
+  KeyValueIntentWait,
   GetManyItem,
   HistoryHoldAnswer,
   HistoryHoldRequest,
@@ -85,7 +86,7 @@ import type {
   WatchRequest,
   WriteOutcome,
 } from '../types.js';
-import { NO_OPERATION_ID, isOperationIdEmpty } from '../types.js';
+import { NO_OPERATION_ID, intentWaitLimit, isOperationIdEmpty } from '../types.js';
 import { GrpcChannelPool, type ServiceClients } from './grpc-channels.js';
 import {
   LazyBackoff,
@@ -527,6 +528,7 @@ export class GrpcTransport implements Transport {
       Durability: DURABILITY_CODES[durability],
       ...hlcFields('ReadTimestamp', options?.readTimestamp),
       ReadMode: KEY_VALUE_READ_MODE_CODES[options?.readMode ?? 'default'],
+      ...intentWaitFields(options?.intentWait),
     };
 
     const client = this.services(url).keyValuer;
@@ -2225,6 +2227,16 @@ function transactionFields(options: TransactionalCallOptions | undefined): Messa
     OperationIdHigh: (transaction?.operationId ?? NO_OPERATION_ID).high,
     OperationIdLow: (transaction?.operationId ?? NO_OPERATION_ID).low,
   };
+}
+
+/**
+ * The intent-wait fields of a point read. A read without a wait sends no field, so
+ * its request stays the same as before the option existed.
+ */
+function intentWaitFields(wait: KeyValueIntentWait | undefined): Message {
+  const limitMs = intentWaitLimit(wait);
+  if (limitMs === 0) return {};
+  return { IntentWaitMs: limitMs, IntentWaitHoldsLocks: wait?.holdsLocks ?? false };
 }
 
 function rangeFields(bounds: RangeBounds): Message {

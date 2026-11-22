@@ -48,6 +48,7 @@ import type {
   ClusterPlacement,
   DeleteManyItem,
   ExtendOutcome,
+  KeyValueIntentWait,
   GetManyItem,
   HistoryHoldAnswer,
   HistoryHoldRequest,
@@ -83,7 +84,7 @@ import type {
   WatchRequest,
   WriteOutcome,
 } from '../types.js';
-import { NO_OPERATION_ID, isOperationIdEmpty } from '../types.js';
+import { NO_OPERATION_ID, intentWaitLimit, isOperationIdEmpty } from '../types.js';
 import { payloadFromJson, payloadToJson, requiredPayloadToJson } from './codec.js';
 import {
   HttpClient,
@@ -565,6 +566,7 @@ export class RestTransport implements Transport {
       revision,
       readTimestamp: hlcToJson(options?.readTimestamp),
       readMode: KEY_VALUE_READ_MODE_CODES[options?.readMode ?? 'default'],
+      ...intentWaitFields(options?.intentWait),
       durability: DURABILITY_CODES[durability],
     };
 
@@ -2138,6 +2140,16 @@ function transactionFields(options: TransactionalCallOptions | undefined): JsonR
     operationIdHigh: (transaction?.operationId ?? NO_OPERATION_ID).high,
     operationIdLow: (transaction?.operationId ?? NO_OPERATION_ID).low,
   };
+}
+
+/**
+ * The intent-wait fields of a point read. A read without a wait sends no field, so
+ * its body stays the same as before the option existed.
+ */
+function intentWaitFields(wait: KeyValueIntentWait | undefined): JsonRecord {
+  const limitMs = intentWaitLimit(wait);
+  if (limitMs === 0) return {};
+  return { intentWaitMs: limitMs, intentWaitHoldsLocks: wait?.holdsLocks ?? false };
 }
 
 function rangeFields(bounds: RangeBounds): JsonRecord {

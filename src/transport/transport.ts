@@ -18,6 +18,7 @@ import type {
   DeleteManyItem,
   ExtendOutcome,
   GetManyItem,
+  KeyValueIntentWait,
   HistoryHoldAnswer,
   HistoryHoldRequest,
   LockAcquisition,
@@ -72,6 +73,12 @@ export interface ReadCallOptions extends TransactionalCallOptions {
    * serves the default read.
    */
   readonly readMode?: KeyValueReadMode;
+  /**
+   * Lets the first transactional read of a key wait for a live write intent of
+   * another transaction. Only the point read sends it. A node that does not know
+   * the field does not wait.
+   */
+  readonly intentWait?: KeyValueIntentWait;
 }
 
 /** Receives the routing hints a transport reads off responses. */

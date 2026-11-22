@@ -1,5 +1,5 @@
 import type { Durability, RangeLockMode, SetMode, TransactionLocking } from './enums.js';
-import { SET_MODE_FLAGS } from './enums.js';
+import { ABORT_WHEN_DOOMED_FLAG, SET_MODE_FLAGS, YIELD_TO_OLDER_READERS_FLAG } from './enums.js';
 import { KahunaError, isKeyValueCode } from './errors.js';
 import { HLC_ZERO, type HlcTimestamp } from './hlc.js';
 import { KeyValueEntry, type EntryOwner } from './entry.js';
@@ -9,6 +9,7 @@ import type { Transport } from './transport/transport.js';
 import {
   newOperationId,
   type DeleteManyItem,
+  type KeyValueIntentWait,
   type RangeBounds,
   type RangePage,
   type TransactionContext,
@@ -47,6 +48,31 @@ export interface SessionCallOptions {
 export interface SessionSetOptions extends SessionCallOptions {
   readonly expiry?: number;
   readonly mode?: SetMode;
+  /**
+   * When the set can no longer commit, it fails at once with `aborted` instead of
+   * `mustRetry`. The set cannot commit when a live write intent of another
+   * transaction refuses it and this session already read the key and wrote nothing
+   * there. Without the option, the client retries until the holder decides. Only
+   * {@link TransactionSession.set} sends it.
+   */
+  readonly abortWhenDoomed?: boolean;
+  /**
+   * When an older transaction read the key and is still running, the set fails at
+   * once with `aborted` instead of staging the write. The younger transaction then
+   * gives way at its first write, and the older reader can commit. The server sees
+   * only a reader whose session is open on the node that leads the key. Only
+   * {@link TransactionSession.set} sends it. Experimental.
+   */
+  readonly yieldToOlderReaders?: boolean;
+}
+
+export interface SessionGetOptions extends SessionCallOptions {
+  /**
+   * Lets this read wait for a live write intent of another transaction, when it is
+   * the first read of the key in this session. Use it for a read that the session
+   * follows with a write of the same key. See {@link KeyValueIntentWait}.
+   */
+  readonly intentWait?: KeyValueIntentWait;
 }
 
 export interface SessionRangeOptions extends SessionCallOptions {
@@ -111,7 +137,7 @@ export class TransactionSession implements AsyncDisposable {
       key,
       bytes,
       options?.expiry ?? 0,
-      SET_MODE_FLAGS[options?.mode ?? 'always'],
+      setFlags(options),
       durability,
       { transaction: this.context(), signal: options?.signal },
     );
@@ -267,7 +293,7 @@ export class TransactionSession implements AsyncDisposable {
 
   // ── Reads ──────────────────────────────────────────────────────────────────
 
-  async get(key: string, options?: SessionCallOptions): Promise<KeyValueEntry> {
+  async get(key: string, options?: SessionGetOptions): Promise<KeyValueEntry> {
     this.requirePending();
     const durability = options?.durability ?? 'persistent';
     if (this.locking === 'pessimistic') {
@@ -277,6 +303,7 @@ export class TransactionSession implements AsyncDisposable {
     const outcome = await this.transport.get(this.url, key, -1, durability, {
       transaction: this.context(),
       readTimestamp: this.readTimestamp,
+      intentWait: options?.intentWait,
       signal: options?.signal,
     });
 
@@ -594,4 +621,11 @@ export class TransactionSession implements AsyncDisposable {
       throw KahunaError.keyValue(`Failed to acquire range lock for '${bounds.prefix}'.`, 'aborted');
     }
   }
+}
+
+function setFlags(options: SessionSetOptions | undefined): number {
+  let flags = SET_MODE_FLAGS[options?.mode ?? 'always'];
+  if (options?.abortWhenDoomed) flags |= ABORT_WHEN_DOOMED_FLAG;
+  if (options?.yieldToOlderReaders) flags |= YIELD_TO_OLDER_READERS_FLAG;
+  return flags;
 }

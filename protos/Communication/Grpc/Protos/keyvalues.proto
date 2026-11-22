@@ -45,6 +45,7 @@ service KeyValuer {
   rpc GetSnapshotFloor    (GrpcGetSnapshotFloorRequest)     returns (GrpcGetSnapshotFloorResponse);
   rpc GetPartitionApplyFingerprint (GrpcGetPartitionApplyFingerprintRequest) returns (GrpcGetPartitionApplyFingerprintResponse);
   rpc GetPreparedIntentPresence (GrpcGetPreparedIntentPresenceRequest) returns (GrpcGetPreparedIntentPresenceResponse);
+  rpc ConfirmRangeQuiesce (GrpcConfirmRangeQuiesceRequest) returns (GrpcConfirmRangeQuiesceResponse);
   rpc Watch (stream GrpcWatchRequest) returns (stream GrpcWatchResponse);
   rpc HistoryHold (GrpcHistoryHoldRequest) returns (GrpcHistoryHoldResponse);
 }
@@ -145,6 +146,8 @@ message GrpcTryDeleteManyKeyValueRequestItem {
   string Key = 4;
   GrpcKeyValueDurability Durability = 5;
   GrpcTransactionConflictPolicy ConflictPolicy = 6;
+  // Only YIELD_TO_OLDER_READERS has a meaning for a delete. An older receiver ignores the field.
+  GrpcKeyValueFlags Flags = 7;
 }
 
 message GrpcTryDeleteManyKeyValueResponse {
@@ -235,6 +238,13 @@ message GrpcTryGetKeyValueRequest {
   // How the read treats the transaction's own state at ReadTimestamp. An older receiver ignores it and
   // serves the default shape.
   GrpcKeyValueReadMode ReadMode = 13;
+  // Most milliseconds the first transactional latest read of the key may wait behind a live write intent of
+  // another transaction instead of pinning the committed head below it. Zero: no wait. An older receiver
+  // ignores it and does not wait.
+  int32 IntentWaitMs = 14;
+  // Whether the reading transaction already holds a write intent or a lock: a younger such reader does not wait
+  // for an older holder.
+  bool IntentWaitHoldsLocks = 15;
 }
 
 message GrpcTryGetKeyValueResponse {
@@ -334,6 +344,10 @@ message GrpcTryProbeManyRequest {
   // How each key's read treats the transaction's own state at the read timestamp. An older receiver
   // ignores it and serves the default shape.
   GrpcKeyValueReadMode ReadMode = 11;
+  // The wait of a transactional latest probe behind a live write intent of another transaction, as in
+  // GrpcTryGetKeyValueRequest. An older receiver ignores it and does not wait.
+  int32 IntentWaitMs = 12;
+  bool IntentWaitHoldsLocks = 13;
 }
 
 enum GrpcProbeLockMode {
@@ -1259,6 +1273,11 @@ message GrpcCompleteOperationRequest
   int32 CachedTimestampNode = 19;
   int64 CachedTimestampPhysical = 20;
   uint32 CachedTimestampCounter = 21;
+  // The highest read timestamp or served LastModified of the operation's reads. The coordinator mints the commit
+  // timestamp above the highest one over the transaction. An older sender leaves it zero.
+  int32 ReadDependencyNode = 28;
+  int64 ReadDependencyPhysical = 29;
+  uint32 ReadDependencyCounter = 30;
 }
 
 message GrpcCompleteOperationResponse
@@ -1645,6 +1664,17 @@ message GrpcGetRangeTransactionStateRequest {
   // (the resume is strictly-after by key), so a page can exceed the cap by that key's items.
   // 0 means unbounded (the pre-paging behaviour).
   int32 MaxItems = 6;
+  // Kind 16 only: the range's key space, the snapshot holds to carry each key's revision at, and the time since which
+  // a key's tombstone must be carried because the copy could have seen the key live.
+  optional string KeySpace = 7;
+  repeated GrpcHistoryPin Pins = 8;
+  GrpcHistoryPin TombstonesSince = 9;
+}
+
+message GrpcHistoryPin {
+  int32 Node = 1;
+  int64 Physical = 2;
+  uint32 Counter = 3;
 }
 
 message GrpcGetRangeTransactionStateResponse {
@@ -1660,6 +1690,11 @@ message GrpcGetRangeTransactionStateResponse {
   // Serialized CommittedHeadLedgerPageMessage blob (kind 8: the committed heads the staged-base fence remembers
   // for the range's keys), empty when none or when the peer predates the kind.
   bytes CommittedHeads = 7;
+  // Kind 16: a checksummed key-value page in the range-copy format, empty when it carries no rows. Served is set by every
+  // peer that knows the kind, and RefusedPins names the asked holds that peer cannot answer itself.
+  bytes HeldHistory = 8;
+  bool HeldHistoryServed = 9;
+  repeated GrpcHistoryPin RefusedPins = 10;
 }
 
 // A batch of coordinator decision records serialized as one CoordinatorDecisionSnapshotMessage blob.
@@ -1946,6 +1981,12 @@ enum GrpcKeyValueFlags {
   SET_IF_NOT_EXISTS = 8;
   SET_IF_EQUAL_TO_VALUE = 16;
   SET_IF_EQUAL_TO_REVISION = 32;
+  // A transactional set refused by a live foreign write intent on a key the transaction already read answers
+  // Aborted at once instead of MustRetry. An older receiver ignores the bit.
+  ABORT_WHEN_DOOMED = 256;
+  // A transactional set of a key that an older, still running transaction has read answers Aborted at once
+  // instead of staging the write. An older receiver ignores the bit.
+  YIELD_TO_OLDER_READERS = 512;
 }
 
 enum GrpcKeyValueResponseType {
@@ -1995,6 +2036,15 @@ enum GrpcKeyValueResponseType {
   // the batch was refused or answered a transient type: a transactional batch stages every item or none.
   // Resend the whole batch after a transient answer.
   TYPE_NOT_APPLIED = 114;
+  // The node's store reported damage (a checksum mismatch in a block or file it read) or had already
+  // fail-stopped on such damage. Nothing was served from it, and the node has stopped serving its partitions
+  // from this store. Not retryable against this node: a retry gets the same answer until an operator
+  // repairs or replaces the store; another replica of the partition serves once the leadership moves.
+  TYPE_STORAGE_CORRUPT = 115;
+  // A snapshot read was refused because its timestamp is older than the history the node still keeps: revision
+  // retention removed revisions a read at that timestamp could need, and no snapshot hold protected them.
+  // Not retryable at the same timestamp: read again at a newer one, or hold a snapshot for a long read.
+  TYPE_SNAPSHOT_TOO_OLD = 116;
 }
 
 enum GrpcKeyValueDurability {
@@ -2125,6 +2175,26 @@ message GrpcGetPreparedIntentPresenceResponse {
   GrpcKeyValueResponseType Type = 1;
   bool Held = 2;
   int64 AppliedLogId = 3;
+}
+
+// Asked by a range move (split or merge) of the leader of the partition it takes data out of: whether
+// that node enforces the quiesce the move opened over [StartKey, EndKey) of KeySpace. The owner is the
+// move's own id, which stamps the quiesce on the range map. An absent bound is that side's infinity.
+message GrpcConfirmRangeQuiesceRequest {
+  int32 PartitionId = 1;
+  string KeySpace = 2;
+  optional string StartKey = 3;
+  optional string EndKey = 4;
+  int32 OwnerNode = 5;
+  int64 OwnerPhysical = 6;
+  uint32 OwnerCounter = 7;
+}
+
+message GrpcConfirmRangeQuiesceResponse {
+  // TYPE_LOCKED when a quorum confirms that the node leads the partition, its applied range map shows
+  // the quiesce, and every write it had dispatched for the partition is applied; TYPE_MUST_RETRY in
+  // every other state.
+  GrpcKeyValueResponseType Type = 1;
 }
 
 // ---------------------------------------------------------------------------------------------

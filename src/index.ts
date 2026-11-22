@@ -41,6 +41,7 @@ export {
 } from './watch.js';
 export type {
   SessionCallOptions,
+  SessionGetOptions,
   SessionRangeOptions,
   SessionSetOptions,
   TransactionStatus,
@@ -107,6 +108,7 @@ export type {
   HistoryHoldAnswer,
   HistoryHoldInfo,
   HistoryHoldRequest,
+  KeyValueIntentWait,
   KeySpaceRanges,
   LockAcquireResult,
   LockInfo,

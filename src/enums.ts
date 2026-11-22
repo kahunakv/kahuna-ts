@@ -22,7 +22,8 @@ export type LockResponseCode =
   | 'mustRetry'
   | 'lockDoesNotExist'
   | 'invalidOwner'
-  | 'aborted';
+  | 'aborted'
+  | 'storageCorrupt';
 
 /** Outcome code of a key/value operation. */
 export type KeyValueResponseCode =
@@ -53,7 +54,9 @@ export type KeyValueResponseCode =
   | 'watchLimitReached'
   | 'snapshotHoldLimitReached'
   | 'transactionMutationLimitReached'
-  | 'notApplied';
+  | 'notApplied'
+  | 'storageCorrupt'
+  | 'snapshotTooOld';
 
 /** Outcome code of a sequence operation. */
 export type SequenceResponseCode =
@@ -259,6 +262,7 @@ export const LOCK_RESPONSE_CODES: Readonly<Record<LockResponseCode, number>> = {
   lockDoesNotExist: 102,
   invalidOwner: 103,
   aborted: 104,
+  storageCorrupt: 105,
 };
 
 export const KEY_VALUE_RESPONSE_CODES: Readonly<Record<KeyValueResponseCode, number>> = {
@@ -290,6 +294,8 @@ export const KEY_VALUE_RESPONSE_CODES: Readonly<Record<KeyValueResponseCode, num
   snapshotHoldLimitReached: 112,
   transactionMutationLimitReached: 113,
   notApplied: 114,
+  storageCorrupt: 115,
+  snapshotTooOld: 116,
 };
 
 export const SEQUENCE_RESPONSE_CODES: Readonly<Record<SequenceResponseCode, number>> = {
@@ -316,6 +322,21 @@ export const SET_IF_EQUAL_TO_VALUE_FLAG = 16;
 
 /** Flag the compare-revision-and-set verbs send instead of a {@link SetMode}. */
 export const SET_IF_EQUAL_TO_REVISION_FLAG = 32;
+
+/**
+ * Flag of a transactional `set`. A set that can no longer commit answers `aborted`
+ * at once instead of `mustRetry`. The set cannot commit when a live write intent of
+ * another transaction refuses it and this transaction already read the key and
+ * staged no write there. The server ignores the flag outside a transaction.
+ */
+export const ABORT_WHEN_DOOMED_FLAG = 256;
+
+/**
+ * Flag of a transactional `set`. When an older transaction read the key and is still
+ * running, the set answers `aborted` at once instead of staging the write. The
+ * server ignores the flag outside a transaction. Experimental.
+ */
+export const YIELD_TO_OLDER_READERS_FLAG = 512;
 
 export const TRANSACTION_LOCKING_CODES: Readonly<Record<TransactionLocking, number>> = {
   pessimistic: 0,
