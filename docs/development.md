@@ -37,7 +37,8 @@ KAHUNA_TEST_ENDPOINTS=https://localhost:8082 npm test
 
 - `test/value-parsing.test.ts`
 - `test/placement-hash.test.ts`
+- `test/record-anchor.test.ts`
 
-The second test checks the placement hash against values from the server code. The
-placement hash decides which node owns a key. If the client computes it
+The placement hash test checks the placement hash against values from the server
+code. The placement hash decides which node owns a key. If the client computes it
 differently, it sends some keys to the wrong node.

@@ -162,7 +162,18 @@ export type CommitRefusalClass =
    * Retryable after a short back-off: a written key, or the record anchor, is in a
    * key range that a split or a merge is moving to another partition.
    */
-  | 'rangeQuiesced';
+  | 'rangeQuiesced'
+  /**
+   * The node that held the session is lost, and the transaction had no record at its
+   * anchor. The server wrote an abort record there, so the transaction can never
+   * commit. Nothing was committed. Start a new transaction.
+   */
+  | 'sessionLost'
+  /**
+   * The session was older than its maximum lifespan when the commit started. Nothing
+   * was committed. Start a new transaction.
+   */
+  | 'sessionExpired';
 
 /**
  * How a read at a read timestamp treats the state of the reading transaction.
@@ -401,6 +412,8 @@ export const COMMIT_REFUSAL_CLASS_CODES: Readonly<Record<CommitRefusalClass, num
   unknownTransaction: 15,
   commitTimestampOutsideWindow: 16,
   rangeQuiesced: 17,
+  sessionLost: 18,
+  sessionExpired: 19,
 };
 
 export const KEY_VALUE_READ_MODE_CODES: Readonly<Record<KeyValueReadMode, number>> = {

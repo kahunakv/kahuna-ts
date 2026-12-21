@@ -16,6 +16,7 @@ import type {
   ClusterMembership,
   ClusterPlacement,
   DeleteManyItem,
+  DeleteManyOutcome,
   ExtendOutcome,
   GetManyItem,
   KeyValueIntentWait,
@@ -254,7 +255,7 @@ export interface Transport {
     url: string,
     items: readonly DeleteManyItem[],
     options?: TransactionalCallOptions,
-  ): Promise<BatchOutcome<BatchWriteResult>>;
+  ): Promise<DeleteManyOutcome>;
 
   getMany(
     url: string,

@@ -35,6 +35,7 @@ service KeyValuer {
   rpc StartTransaction (GrpcStartTransactionRequest) returns (GrpcStartTransactionResponse);
   rpc CommitTransaction (GrpcCommitTransactionRequest) returns (GrpcCommitTransactionResponse);
   rpc RollbackTransaction (GrpcRollbackTransactionRequest) returns (GrpcRollbackTransactionResponse);
+  rpc RenewTransactionLeases (GrpcRenewTransactionLeasesRequest) returns (GrpcRenewTransactionLeasesResponse);
   rpc BatchClientKeyValueRequests (stream GrpcBatchClientKeyValueRequest) returns (stream GrpcBatchClientKeyValueResponse);
   rpc BatchServerKeyValueRequests (stream GrpcBatchServerKeyValueRequest) returns (stream GrpcBatchServerKeyValueResponse);
   rpc RegisterKeyRange (GrpcRegisterKeyRangeRequest) returns (GrpcRegisterKeyRangeResponse);
@@ -44,8 +45,11 @@ service KeyValuer {
   rpc ReleaseSnapshotHold (GrpcReleaseSnapshotHoldRequest)  returns (GrpcReleaseSnapshotHoldResponse);
   rpc GetSnapshotFloor    (GrpcGetSnapshotFloorRequest)     returns (GrpcGetSnapshotFloorResponse);
   rpc GetPartitionApplyFingerprint (GrpcGetPartitionApplyFingerprintRequest) returns (GrpcGetPartitionApplyFingerprintResponse);
+  rpc GetAppliedLogTypes (GrpcGetAppliedLogTypesRequest) returns (GrpcGetAppliedLogTypesResponse);
+  rpc ReportFenceWedge (GrpcReportFenceWedgeRequest) returns (GrpcReportFenceWedgeResponse);
   rpc GetPreparedIntentPresence (GrpcGetPreparedIntentPresenceRequest) returns (GrpcGetPreparedIntentPresenceResponse);
   rpc ConfirmRangeQuiesce (GrpcConfirmRangeQuiesceRequest) returns (GrpcConfirmRangeQuiesceResponse);
+  rpc SettleDecidedBlockers (GrpcSettleDecidedBlockersRequest) returns (GrpcSettleDecidedBlockersResponse);
   rpc Watch (stream GrpcWatchRequest) returns (stream GrpcWatchResponse);
   rpc HistoryHold (GrpcHistoryHoldRequest) returns (GrpcHistoryHoldResponse);
 }
@@ -82,6 +86,10 @@ message GrpcTrySetKeyValueResponse {
   // Additive advisory routing hint. Absent from a node that resolved no owner and from an
   // older peer, which leaves the caller on its existing endpoint selection.
   optional GrpcRouteHint Route = 8;
+  // The record anchor of the transaction that the write belongs to: the first confirmed persistent
+  // modified key of the transaction. Absent when the transaction has no anchor yet, when the coordinator
+  // did not acknowledge the write, for a write outside a transaction, and from an older peer.
+  optional string RecordAnchorKey = 9;
 }
 
 message GrpcTrySetManyKeyValueRequest {
@@ -156,6 +164,10 @@ message GrpcTryDeleteManyKeyValueResponse {
   // Deduplicated routing hints for the items below. An item points at one by index; a batch
   // spanning several owners cannot be described by one response-level endpoint.
   repeated GrpcRouteHint Routes = 3;
+  // The record anchor of the transaction that the batch belongs to: the first confirmed persistent
+  // modified key of the transaction. Absent when the transaction has no anchor yet, when the coordinator
+  // did not acknowledge the batch, for a batch outside a transaction, and from an older peer.
+  optional string RecordAnchorKey = 4;
 }
 
 message GrpcTryDeleteManyKeyValueResponseItem {
@@ -195,6 +207,10 @@ message GrpcTryExtendKeyValueResponse {
   // Additive advisory routing hint. Absent from a node that resolved no owner and from an
   // older peer, which leaves the caller on its existing endpoint selection.
   optional GrpcRouteHint Route = 8;
+  // The record anchor of the transaction that the write belongs to: the first confirmed persistent
+  // modified key of the transaction. Absent when the transaction has no anchor yet, when the coordinator
+  // did not acknowledge the write, for a write outside a transaction, and from an older peer.
+  optional string RecordAnchorKey = 9;
 }
 
 message GrpcTryDeleteKeyValueRequest {
@@ -220,6 +236,10 @@ message GrpcTryDeleteKeyValueResponse {
   // Additive advisory routing hint. Absent from a node that resolved no owner and from an
   // older peer, which leaves the caller on its existing endpoint selection.
   optional GrpcRouteHint Route = 8;
+  // The record anchor of the transaction that the write belongs to: the first confirmed persistent
+  // modified key of the transaction. Absent when the transaction has no anchor yet, when the coordinator
+  // did not acknowledge the write, for a write outside a transaction, and from an older peer.
+  optional string RecordAnchorKey = 9;
 }
 
 message GrpcTryGetKeyValueRequest {
@@ -266,6 +286,13 @@ message GrpcTryGetKeyValueResponse {
   // Additive advisory routing hint. Absent from a node that resolved no owner and from an
   // older peer, which leaves the caller on its existing endpoint selection.
   optional GrpcRouteHint Route = 16;
+  // True when the answer, a value or an absence, came from the reading transaction's own staged write of
+  // the key. An older peer leaves it unset, and the answer then counts as a read of committed state.
+  bool OwnStagedWrite = 17;
+  // Set only on a TypeDoesNotExist answer of a transactional read that found an entry absent: the revision
+  // of that entry (a tombstone, or a value whose time to live had elapsed). Revision and State keep the
+  // values of an absent answer. An older peer leaves it unset, and the read then records no revision.
+  optional int64 AbsentRevision = 18;
 }
 
 message GrpcTryExistsKeyValueRequest {
@@ -301,6 +328,10 @@ message GrpcTryExistsKeyValueResponse {
   // Additive advisory routing hint. Absent from a node that resolved no owner and from an
   // older peer, which leaves the caller on its existing endpoint selection.
   optional GrpcRouteHint Route = 15;
+  // As in GrpcTryGetKeyValueResponse.
+  bool OwnStagedWrite = 16;
+  // As in GrpcTryGetKeyValueResponse.
+  optional int64 AbsentRevision = 17;
 }
 
 message GrpcTryManyValuesRequestItem {
@@ -395,6 +426,8 @@ message GrpcTryProbeManyResponseItem {
   uint32 HolderTransactionIdCounter = 17;
   // True when the key holds the transaction's Shared [k,k] lock after the probe.
   bool Locked = 18;
+  // As in GrpcTryGetKeyValueResponse. Set only with HasEntry.
+  bool OwnStagedWrite = 19;
 }
 
 // A batched range probe forwarded to the node that leads the seeks' partitions: many bounded seeks
@@ -465,6 +498,8 @@ message GrpcTryGetManyValuesResponseItem {
   GrpcKeyValueState State = 15;
   // 1-based index into the response's Routes table; 0 when no route was resolved for this item.
   int32 RouteIndex = 16;
+  // As in GrpcTryGetKeyValueResponse.
+  optional int64 AbsentRevision = 17;
 }
 
 message GrpcTryExistsManyValuesRequest {
@@ -502,6 +537,8 @@ message GrpcTryExistsManyValuesResponseItem {
   GrpcKeyValueState State = 14;
   // 1-based index into the response's Routes table; 0 when no route was resolved for this item.
   int32 RouteIndex = 15;
+  // As in GrpcTryGetKeyValueResponse.
+  optional int64 AbsentRevision = 16;
 }
 
 message GrpcTryExecuteTransactionScriptRequest {
@@ -547,6 +584,9 @@ message GrpcTryAcquireExclusiveLockRequest {
   uint64 OperationIdHigh = 8;
   uint64 OperationIdLow = 9;
   GrpcTransactionConflictPolicy ConflictPolicy = 10;
+  // Set by a node that forwards an acquire registered on the session of its transaction. The granting node then
+  // marks the lock as one whose owner has a session. A node that predates the field sends false.
+  bool SessionRegistered = 11;
 }
 
 // The leadership a lock was granted under: the partition whose leader holds the lock in its memory, the Raft
@@ -592,6 +632,11 @@ message GrpcTryCheckManyWriteIntentsRequest {
   int64 TransactionIdPhysical = 2;
   uint32 TransactionIdCounter = 3;
   repeated GrpcTryCheckManyWriteIntentsRequestItem Items = 4;
+  // The record anchor of the transaction, for the items that ask about the own staged intent (32): the leader
+  // stores it on each intent that the probe claims; and for the items that record a range lock proof (128): the
+  // leader records it with the proof. One request carries the probes of one transaction, so they share one
+  // anchor. Absent when the transaction has no anchor, or from a sender that does not send it.
+  optional string RecordAnchorKey = 5;
 }
 
 message GrpcTryCheckManyWriteIntentsRequestItem {
@@ -600,8 +645,8 @@ message GrpcTryCheckManyWriteIntentsRequestItem {
   // KeyValueConflictChecks bit set: which conflict classes to answer for this key
   // (1 = concurrent write intent, 2 = foreign range lock, 4 = staged base moved, 8 = pin own intent,
   // 16 = leader term changed, 32 = own staged intent held, 64 = report the commit floor of the own staged
-  // intent). Selected per key because one probe carries a transaction's read set and its write set, which
-  // ask different questions.
+  // intent, 128 = record the lock proof of a transaction that holds a range lock, with 16). Selected per key
+  // because one probe carries a transaction's read set and its write set, which ask different questions.
   uint32 Checks = 3;
   // For the staged-base check (4): the committed base the caller's read-modify-write of this key was
   // validated against — the revision when the base existed, or -1 when the validated base was
@@ -665,6 +710,8 @@ message GrpcTryAcquireManyExclusiveLocksRequest {
   string CoordinatorKey = 6;
   uint64 OperationIdHigh = 7;
   uint64 OperationIdLow = 8;
+  // As GrpcTryAcquireExclusiveLockRequest.SessionRegistered, for every item of the batch.
+  bool SessionRegistered = 9;
 }
 
 message GrpcTryAcquireManyExclusiveLocksResponse {
@@ -757,6 +804,10 @@ message GrpcTryAcquireExclusiveRangeLockRequest {
   string CoordinatorKey         = 12;
   uint64 OperationIdHigh        = 13;
   uint64 OperationIdLow         = 14;
+  // As GrpcTryAcquireExclusiveLockRequest.SessionRegistered: set by a node that forwards an acquire registered on
+  // the session of its transaction. The granting node then marks the range lock as one whose owner has a session.
+  // A node that predates the field sends false.
+  bool   SessionRegistered      = 15;
 }
 
 message GrpcTryAcquireExclusiveRangeLockResponse {
@@ -1064,6 +1115,12 @@ message GrpcStartTransactionRequest
   // started it and carried when the start is forwarded. A client entry point overwrites whatever a client sends
   // here. Zero means no limit.
   int32 MutationLimit = 16;
+  // How often the session expects a call from its caller (an operation or a renewal) before the reaper rolls it
+  // back. Zero means no lease. A server of an older version ignores it, and its sessions keep the timeout only.
+  int32 ClientLeaseMs = 17;
+  // The endpoint of the node whose caller started the session, set by the node the start entered and carried when
+  // it is forwarded. A client entry point clears what a client sends. Diagnostic only.
+  optional string ClientNode = 18;
 }
 
 message GrpcStartTransactionResponse
@@ -1094,6 +1151,30 @@ message GrpcRollbackTransactionRequest
   int64 TransactionIdPhysical = 3;
   uint32 TransactionIdCounter = 4;
   optional string RecordAnchorKey = 5;
+}
+
+// One session whose client lease is renewed: its transaction id and the key it is routed by.
+message GrpcTransactionLeaseHandle
+{
+  string CoordinatorKey = 1;
+  int32 TransactionIdNode = 2;
+  int64 TransactionIdPhysical = 3;
+  uint32 TransactionIdCounter = 4;
+}
+
+message GrpcRenewTransactionLeasesRequest
+{
+  repeated GrpcTransactionLeaseHandle Handles = 1;
+  // The forwards the request already made, so a node that redirects it once more stays inside the hop budget, and a
+  // peer asked under a terminal scope answers for the sessions it holds only.
+  int32 ForwardHops = 2;
+}
+
+message GrpcRenewTransactionLeasesResponse
+{
+  // One answer per handle, in the order of the request: TYPE_EXTENDED (renewed), TYPE_DOES_NOT_EXIST (no node that
+  // answered holds an open session), TYPE_MUST_RETRY (no answer), TYPE_ERRORED (empty handle).
+  repeated GrpcKeyValueResponseType Answers = 1;
 }
 
 message GrpcTransactionModifiedKey
@@ -1278,6 +1359,9 @@ message GrpcCompleteOperationRequest
   int32 ReadDependencyNode = 28;
   int64 ReadDependencyPhysical = 29;
   uint32 ReadDependencyCounter = 30;
+  // A release sent again by a detached retry: the coordinator cancels the pending record only after the session
+  // stops taking new operations. An older receiver ignores the field and cancels at once.
+  bool ReleaseOnceClosed = 31;
 }
 
 message GrpcCompleteOperationResponse
@@ -1285,6 +1369,9 @@ message GrpcCompleteOperationResponse
   optional string ServedFrom = 1;
   optional string RecordAnchorKey = 2;
   bool Acknowledged = 3;
+  // Set with Acknowledged false: the answering node holds no session for the transaction, or, from the leader of
+  // the coordinator partition, no node of the cluster holds one. The sender stops sending the completion.
+  bool SessionAbsent = 4;
 }
 
 message GrpcGetTransactionWorkingSetRequest
@@ -1353,6 +1440,16 @@ message GrpcBatchClientKeyValueRequest {
     GrpcRollbackTransactionRequest RollbackTransaction = 15;
     GrpcTryDeleteManyKeyValueRequest TryDeleteManyKeyValue = 16;
     GrpcBatchClientKeyValueRequestFrame Frame = 17;
+    // The operations below have unary RPCs, which the gRPC client calls. They are also items of this message,
+    // so the native protocol, whose key/value envelope carries this message, reaches them through the same
+    // dispatch as the operations above.
+    GrpcTryGetManyValuesRequest TryGetManyValues = 18;
+    GrpcTryExistsManyValuesRequest TryExistsManyValues = 19;
+    GrpcTryAcquireExclusivePrefixLockRequest TryAcquireExclusivePrefixLock = 20;
+    GrpcTryReleaseExclusivePrefixLockRequest TryReleaseExclusivePrefixLock = 21;
+    GrpcTryAcquireExclusiveRangeLockRequest TryAcquireExclusiveRangeLock = 22;
+    GrpcTryReleaseExclusiveRangeLockRequest TryReleaseExclusiveRangeLock = 23;
+    GrpcGetByRangeRequest GetByRange = 24;
   }
 }
 
@@ -1382,6 +1479,13 @@ message GrpcBatchClientKeyValueResponse
     GrpcRollbackTransactionResponse RollbackTransaction = 15;
     GrpcTryDeleteManyKeyValueResponse TryDeleteManyKeyValue = 16;
     GrpcBatchClientKeyValueResponseFrame Frame = 17;
+    GrpcTryGetManyValuesResponse TryGetManyValues = 18;
+    GrpcTryExistsManyValuesResponse TryExistsManyValues = 19;
+    GrpcTryAcquireExclusivePrefixLockResponse TryAcquireExclusivePrefixLock = 20;
+    GrpcTryReleaseExclusivePrefixLockResponse TryReleaseExclusivePrefixLock = 21;
+    GrpcTryAcquireExclusiveRangeLockResponse TryAcquireExclusiveRangeLock = 22;
+    GrpcTryReleaseExclusiveRangeLockResponse TryReleaseExclusiveRangeLock = 23;
+    GrpcGetByRangeResponse GetByRange = 24;
   }
 }
 
@@ -1903,6 +2007,13 @@ enum GrpcClientBatchType {
   TRY_ROLLBACK_TRANSACTION = 13;
   TRY_DELETE_MANY_KEY_VALUE = 14;
   CLIENT_BATCH_FRAME = 15;
+  TRY_GET_MANY_VALUES = 16;
+  TRY_EXISTS_MANY_VALUES = 17;
+  TRY_ACQUIRE_EXCLUSIVE_PREFIX_LOCK = 18;
+  TRY_RELEASE_EXCLUSIVE_PREFIX_LOCK = 19;
+  TRY_ACQUIRE_EXCLUSIVE_RANGE_LOCK = 20;
+  TRY_RELEASE_EXCLUSIVE_RANGE_LOCK = 21;
+  TRY_GET_BY_RANGE = 22;
 }
 
 enum GrpcServerBatchType {
@@ -2154,6 +2265,38 @@ message GrpcGetPartitionApplyFingerprintResponse {
   int64 AppliedLogId = 2;
   int64 CommittedHeads = 3;
   int64 LiveIntents = 4;
+  // Digest of the (key, revision) pairs of the committed heads, the sum of their revisions, and the digest of the
+  // live intents. A node of an older build leaves them out, and DigestsPresent is then false: the asker compares
+  // the counts only.
+  uint64 HeadDigest = 5;
+  int64 HeadRevisionTotal = 6;
+  uint64 IntentDigest = 7;
+  bool DigestsPresent = 8;
+}
+
+// The replicated log types that the answering node applies, so a partition leader proposes an entry of a
+// type only while every replica of the partition applies it. A node of an older build does not implement
+// the call, and the asker reads that as "does not apply the type".
+message GrpcGetAppliedLogTypesRequest {
+}
+
+message GrpcGetAppliedLogTypesResponse {
+  repeated string LogTypes = 1;
+}
+
+// A replica tells a partition's leader that its fence refused prepares of one key again and again against its
+// committed head HeadRevision: the leader built them on a base below that head. The leader compares the partition's
+// apply fingerprint with its replicas when it holds a lower head of the key. A node of an older build does not
+// implement the call, and the reporter reads that as "no comparison started".
+message GrpcReportFenceWedgeRequest {
+  int32 PartitionId = 1;
+  string Key = 2;
+  int64 HeadRevision = 3;
+  string Reporter = 4;
+}
+
+message GrpcReportFenceWedgeResponse {
+  bool ComparisonStarted = 1;
 }
 
 // Whether the answering node still holds a prepared intent for one transaction attempt on one key,
@@ -2195,6 +2338,28 @@ message GrpcConfirmRangeQuiesceResponse {
   // the quiesce, and every write it had dispatched for the partition is applied; TYPE_MUST_RETRY in
   // every other state.
   GrpcKeyValueResponseType Type = 1;
+}
+
+// Asked by the finalizer of a transaction whose prepare was refused, of the leader of the refused
+// partition: settle the intents of other transactions on Keys whose record is already terminal, and say
+// what holds the keys. ForwardHops is how many times the request was forwarded, this hop included.
+message GrpcSettleDecidedBlockersRequest {
+  int32 PartitionId = 1;
+  repeated string Keys = 2;
+  int32 TransactionIdNode = 3;
+  int64 TransactionIdPhysical = 4;
+  uint32 TransactionIdCounter = 5;
+  int64 Epoch = 6;
+  int32 ForwardHops = 7;
+}
+
+message GrpcSettleDecidedBlockersResponse {
+  // TYPE_GOT when the node leads the partition and looked at the holders; TYPE_MUST_RETRY when it did
+  // not, and the counts are then meaningless.
+  GrpcKeyValueResponseType Type = 1;
+  int32 Settled = 2;
+  int32 Decided = 3;
+  int32 Undecided = 4;
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -119,7 +119,12 @@ export class TransactionSession implements AsyncDisposable {
     return this.#status;
   }
 
-  /** The coordinator's canonical record anchor, once the server has minted one. */
+  /**
+   * The transaction's record anchor: the first confirmed persistent key that it
+   * modified. The session takes it from the first write answer or commit answer that
+   * carries it, and does not replace it. Null until then. The commit and the rollback
+   * send it, so they reach the transaction record after the session's node is lost.
+   */
   get recordAnchorKey(): string | null {
     return this.#recordAnchorKey;
   }
@@ -141,6 +146,7 @@ export class TransactionSession implements AsyncDisposable {
       durability,
       { transaction: this.context(), signal: options?.signal },
     );
+    this.keepRecordAnchor(outcome.recordAnchorKey);
 
     return new KeyValueEntry(this.entryOwner, {
       key,
@@ -172,6 +178,7 @@ export class TransactionSession implements AsyncDisposable {
       durability,
       { transaction: this.context(), signal: options?.signal },
     );
+    this.keepRecordAnchor(outcome.recordAnchorKey);
 
     return new KeyValueEntry(this.entryOwner, {
       key,
@@ -203,6 +210,7 @@ export class TransactionSession implements AsyncDisposable {
       durability,
       { transaction: this.context(), signal: options?.signal },
     );
+    this.keepRecordAnchor(outcome.recordAnchorKey);
 
     return new KeyValueEntry(this.entryOwner, {
       key,
@@ -227,6 +235,7 @@ export class TransactionSession implements AsyncDisposable {
       transaction: this.context(),
       signal: options?.signal,
     });
+    this.keepRecordAnchor(outcome.recordAnchorKey);
 
     return new KeyValueEntry(this.entryOwner, {
       key,
@@ -246,6 +255,7 @@ export class TransactionSession implements AsyncDisposable {
       transaction: this.context(),
       signal: options?.signal,
     });
+    this.keepRecordAnchor(outcome.recordAnchorKey);
 
     return new KeyValueEntry(this.entryOwner, {
       key,
@@ -278,6 +288,7 @@ export class TransactionSession implements AsyncDisposable {
       transaction: this.context(),
       signal: options?.signal,
     });
+    this.keepRecordAnchor(outcome.recordAnchorKey);
 
     return outcome.items.map(
       (item) =>
@@ -417,7 +428,7 @@ export class TransactionSession implements AsyncDisposable {
           { signal: options?.signal },
         );
 
-        if (outcome.recordAnchorKey !== null) this.#recordAnchorKey = outcome.recordAnchorKey;
+        this.keepRecordAnchor(outcome.recordAnchorKey);
         this.#status = outcome.committed ? 'committed' : 'pending';
         commitTimestamp = outcome.commitTimestamp;
         return outcome.committed;
@@ -477,6 +488,11 @@ export class TransactionSession implements AsyncDisposable {
       coordinatorKey: this.coordinatorKey,
       operationId: newOperationId(),
     };
+  }
+
+  /** Keeps the first record anchor that an answer carries. A later anchor changes nothing. */
+  private keepRecordAnchor(anchor: string | null | undefined): void {
+    this.#recordAnchorKey ??= anchor ?? null;
   }
 
   private requirePending(): void {

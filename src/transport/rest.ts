@@ -47,6 +47,7 @@ import type {
   ClusterMembership,
   ClusterPlacement,
   DeleteManyItem,
+  DeleteManyOutcome,
   ExtendOutcome,
   KeyValueIntentWait,
   GetManyItem,
@@ -539,10 +540,14 @@ export class RestTransport implements Transport {
       this.learnRoute('keyValue', key, response, url);
 
       type = keyValueResponseFromCode(response['type'] as number);
-      const revision = numberOf(response['revision']);
+      const outcome = {
+        revision: numberOf(response['revision']),
+        timeElapsedMs: 0,
+        recordAnchorKey: stringOrNull(response['recordAnchorKey']),
+      };
 
-      if (type === 'set') return { success: true, revision, timeElapsedMs: 0 };
-      if (type === 'notSet') return { success: false, revision, timeElapsedMs: 0 };
+      if (type === 'set') return { success: true, ...outcome };
+      if (type === 'notSet') return { success: false, ...outcome };
 
       if (++retries >= MUST_RETRY_ATTEMPTS) {
         throw KahunaError.keyValue('Retries exhausted.', 'mustRetry');
@@ -686,10 +691,14 @@ export class RestTransport implements Transport {
       this.learnRoute('keyValue', key, response, url);
 
       type = keyValueResponseFromCode(response['type'] as number);
-      const revision = numberOf(response['revision']);
+      const outcome = {
+        revision: numberOf(response['revision']),
+        timeElapsedMs: 0,
+        recordAnchorKey: stringOrNull(response['recordAnchorKey']),
+      };
 
-      if (type === successCode) return { success: true, revision, timeElapsedMs: 0 };
-      if (type === 'doesNotExist') return { success: false, revision, timeElapsedMs: 0 };
+      if (type === successCode) return { success: true, ...outcome };
+      if (type === 'doesNotExist') return { success: false, ...outcome };
 
       if (++retries >= MUST_RETRY_ATTEMPTS) {
         throw KahunaError.keyValue('Retries exhausted.', 'mustRetry');
@@ -732,7 +741,7 @@ export class RestTransport implements Transport {
     url: string,
     items: readonly DeleteManyItem[],
     options?: TransactionalCallOptions,
-  ): Promise<BatchOutcome<BatchWriteResult>> {
+  ): Promise<DeleteManyOutcome> {
     throwIfAborted(options?.signal);
 
     const transaction = options?.transaction;
@@ -753,7 +762,10 @@ export class RestTransport implements Transport {
     }
 
     const response = await this.send(url, 'v1/kv/try-delete-many', 'POST', body, options?.signal);
-    return this.readBatchWrite(response, url, 'TryDeleteManyKeyValues failed');
+    return {
+      ...this.readBatchWrite(response, url, 'TryDeleteManyKeyValues failed'),
+      recordAnchorKey: stringOrNull(response['recordAnchorKey']),
+    };
   }
 
   async getMany(

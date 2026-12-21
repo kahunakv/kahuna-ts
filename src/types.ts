@@ -698,6 +698,13 @@ export interface WriteOutcome {
   readonly success: boolean;
   readonly revision: number;
   readonly timeElapsedMs: number;
+  /**
+   * The record anchor of the transaction that the write belongs to: the first
+   * confirmed persistent key that the transaction modified. Absent or null when the
+   * transaction has no anchor yet, for a call that is not a transactional write, and
+   * from a node that predates the field.
+   */
+  readonly recordAnchorKey?: string | null;
 }
 
 export interface ReadOutcome extends WriteOutcome {
@@ -713,6 +720,11 @@ export interface ExtendOutcome {
 export interface BatchOutcome<T> {
   readonly items: T[];
   readonly timeElapsedMs: number;
+}
+
+export interface DeleteManyOutcome extends BatchOutcome<BatchWriteResult> {
+  /** One anchor for the whole batch. See {@link WriteOutcome.recordAnchorKey}. */
+  readonly recordAnchorKey?: string | null;
 }
 
 export interface SequenceOutcome {

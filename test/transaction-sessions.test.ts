@@ -62,6 +62,22 @@ describe.each(combinations())(
       expect((await client.get(third)).valueAsString()).toBe('value3');
     });
 
+    it('learns the record anchor from the first persistent write', async () => {
+      const client = makeClient(transport, shape);
+      const [ephemeral, first, second] = [randomKey(), randomKey(), randomKey()];
+
+      const session = await client.beginTransaction({ locking: 'optimistic' });
+      await session.set(ephemeral, 'value', { expiry: 10_000, durability: 'ephemeral' });
+      expect(session.recordAnchorKey).toBeNull();
+
+      await session.set(first, 'value1', { expiry: 10_000 });
+      expect(session.recordAnchorKey).toBe(first);
+
+      await session.set(second, 'value2', { expiry: 10_000 });
+      expect(await session.commit()).toBe(true);
+      expect(session.recordAnchorKey).toBe(first);
+    });
+
     it('reads and updates one key under pessimistic locking', async () => {
       const client = makeClient(transport, shape);
       const key = randomKey();

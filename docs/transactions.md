@@ -68,6 +68,28 @@ await client.withTransaction({ locking: 'optimistic' }, async (session) => {
 A session can write a limited number of keys and hold a limited number of locks.
 See [Mutation limit](errors.md#mutation-limit).
 
+### When the session node is lost
+
+The session lives in the memory of one node. That node can stop before the commit
+answers. The outcome of the transaction is then in its durable record, and the
+record anchor locates that record. The record anchor is the first persistent key that
+the transaction wrote and the server confirmed.
+
+The client reads the anchor from the write answers and sends it with the commit and
+the rollback. You do not need to do anything. `session.recordAnchorKey` returns the
+anchor. It is null while the transaction has no confirmed persistent write.
+
+The session sends every call to the endpoint that started it. If that endpoint is
+down, a commit fails with a connection error until the endpoint is up again.
+
+If you commit again after the session is lost, the server gives one of these answers:
+
+- The transaction committed: `commit` returns `true`.
+- The transaction did not commit: `commit` fails with `aborted` and the class
+  `sessionLost`. Nothing was committed, so start a new transaction.
+- The outcome is not decided yet: `commit` fails with `mustRetry`. Try the commit
+  again.
+
 ## Conflict policy
 
 A write intent is the mark that a session puts on a key it plans to write.
@@ -150,4 +172,5 @@ carries it, so a watch consumer can tell background writes from user writes. The
 server keeps the label only when it runs with `--transaction-origin-tags`.
 
 A refused commit throws a `KahunaError`. Its message names the reason class, such
-as `lostLock` or `decisionDeadline`, and the reason from the server.
+as `lostLock`, `decisionDeadline`, `sessionLost` or `sessionExpired`, and the reason
+from the server.

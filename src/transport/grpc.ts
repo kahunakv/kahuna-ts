@@ -49,6 +49,7 @@ import type {
   ClusterMembership,
   ClusterPlacement,
   DeleteManyItem,
+  DeleteManyOutcome,
   ExtendOutcome,
   KeyValueIntentWait,
   GetManyItem,
@@ -499,11 +500,14 @@ export class GrpcTransport implements Transport {
       this.learnRoute('keyValue', key, response, url);
 
       type = keyValueResponseFromCode(response['Type'] as number);
-      const revision = numberOf(response['Revision']);
-      const elapsed = numberOf(response['TimeElapsedMs']);
+      const outcome = {
+        revision: numberOf(response['Revision']),
+        timeElapsedMs: numberOf(response['TimeElapsedMs']),
+        recordAnchorKey: stringOrNull(response['RecordAnchorKey']),
+      };
 
-      if (type === 'set') return { success: true, revision, timeElapsedMs: elapsed };
-      if (type === 'notSet') return { success: false, revision, timeElapsedMs: elapsed };
+      if (type === 'set') return { success: true, ...outcome };
+      if (type === 'notSet') return { success: false, ...outcome };
 
       if (++retries >= MUST_RETRY_ATTEMPTS) {
         throw KahunaError.keyValue('Retries exhausted.', 'mustRetry');
@@ -655,11 +659,14 @@ export class GrpcTransport implements Transport {
       this.learnRoute('keyValue', key, response, url);
 
       type = keyValueResponseFromCode(response['Type'] as number);
-      const revision = numberOf(response['Revision']);
-      const elapsed = numberOf(response['TimeElapsedMs']);
+      const outcome = {
+        revision: numberOf(response['Revision']),
+        timeElapsedMs: numberOf(response['TimeElapsedMs']),
+        recordAnchorKey: stringOrNull(response['RecordAnchorKey']),
+      };
 
-      if (type === successCode) return { success: true, revision, timeElapsedMs: elapsed };
-      if (type === 'doesNotExist') return { success: false, revision, timeElapsedMs: elapsed };
+      if (type === successCode) return { success: true, ...outcome };
+      if (type === 'doesNotExist') return { success: false, ...outcome };
 
       if (++retries >= MUST_RETRY_ATTEMPTS) {
         throw KahunaError.keyValue('Retries exhausted.', 'mustRetry');
@@ -712,7 +719,7 @@ export class GrpcTransport implements Transport {
     url: string,
     items: readonly DeleteManyItem[],
     options?: TransactionalCallOptions,
-  ): Promise<BatchOutcome<BatchWriteResult>> {
+  ): Promise<DeleteManyOutcome> {
     throwIfAborted(options?.signal);
 
     const transaction = options?.transaction;
@@ -740,7 +747,11 @@ export class GrpcTransport implements Transport {
 
     const parsed = readBatchWriteItems(response['Items']);
     this.learnBatchRoutes(parsed, response['Routes'], url);
-    return { items: parsed, timeElapsedMs: numberOf(response['TimeElapsedMs']) };
+    return {
+      items: parsed,
+      timeElapsedMs: numberOf(response['TimeElapsedMs']),
+      recordAnchorKey: stringOrNull(response['RecordAnchorKey']),
+    };
   }
 
   async getMany(

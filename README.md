@@ -16,6 +16,18 @@ npm install kahuna-client
 
 Requires Node 20.11 or later. The package is ESM only: use `import`, not `require`.
 
+## Versions
+
+This package has the same version number as the .NET package `Kahuna.Client` that it
+matches. For example, version 1.21.4 has the client operations of `Kahuna.Client`
+1.21.4. Versions before 1.21.4 used a separate number.
+
+These parts of the .NET client are not in this package:
+
+- the experimental native client protocol (`KahunaTransport.Native`),
+- the OpenTelemetry metrics and traces,
+- the options that tune the .NET connection pool and request batches.
+
 ## Quick start
 
 ```ts
