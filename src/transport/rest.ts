@@ -228,9 +228,11 @@ export class RestTransport implements Transport {
       } catch (error) {
         if (isAbortError(error)) throw error;
 
+        // Only a temporary status is repeated here. Whether an operation can run again
+        // after a connection failed is the decision of `RetryingTransport`, which can
+        // also use another node.
         const retriable =
-          attempt < 5 &&
-          (!(error instanceof HttpStatusError) || isRetriableStatus(error.status));
+          attempt < 5 && error instanceof HttpStatusError && isRetriableStatus(error.status);
 
         if (!retriable) {
           this.routeSink?.reportEndpointFailure(url);

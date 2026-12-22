@@ -20,7 +20,10 @@ import { KahunaWatch, WatchOpener } from './watch.js';
 import { newLockOwner, textToBytes, toBytes } from './transport/codec.js';
 import { GrpcTransport } from './transport/grpc.js';
 import { RestTransport } from './transport/rest.js';
-import { decorrelatedJitterBackoff, delay } from './transport/retry.js';
+import { ClientEndpoints } from './transport/endpoints.js';
+import { classifyFailure } from './transport/failure.js';
+import { delay, monotonicNow } from './transport/retry.js';
+import { RetryingTransport } from './transport/retrying.js';
 import type { CallOptions, Transport } from './transport/transport.js';
 import type {
   BackupGcResult,
@@ -116,6 +119,9 @@ export interface ExecuteScriptOptions {
 
 const MAX_RETRYABLE_TRANSACTION_BACKOFF_MS = 500;
 
+/** How many times a transaction may lose against another one before the client gives up. */
+const MAX_TRANSACTION_CONFLICTS = 10;
+
 /**
  * The entry point of the Kahuna client.
  *
@@ -125,7 +131,14 @@ const MAX_RETRYABLE_TRANSACTION_BACKOFF_MS = 500;
 export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncDisposable {
   readonly #options: ResolvedOptions;
 
+  /** The transport as it was given or built. */
+  readonly #wire: Transport;
+
+  /** {@link KahunaClient.#wire} with the automatic retries. Every operation goes through it. */
   readonly #transport: Transport;
+
+  /** The same transport and endpoint state, with no wait between attempts. */
+  readonly #briefTransport: Transport;
 
   readonly #ownsTransport: boolean;
 
@@ -142,12 +155,19 @@ export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncD
 
     const supplied = options.transport;
     if (typeof supplied === 'object') {
-      this.#transport = supplied;
+      this.#wire = supplied;
       this.#ownsTransport = false;
     } else {
-      this.#transport = buildTransport(supplied ?? 'grpc', this.#options);
+      this.#wire = buildTransport(supplied ?? 'grpc', this.#options);
       this.#ownsTransport = true;
     }
+
+    const endpoints = new ClientEndpoints(
+      this.#options.endpoints,
+      this.#options.routingEndpointCooldownMs,
+    );
+    this.#transport = new RetryingTransport(this.#wire, endpoints, this.#options.retryTimeoutMs);
+    this.#briefTransport = new RetryingTransport(this.#wire, endpoints, 0);
 
     this.#effectiveRouting = resolveRoutingMode(
       this.#options.routing,
@@ -168,7 +188,7 @@ export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncD
 
   /** The transport this client talks through. */
   get transport(): Transport {
-    return this.#transport;
+    return this.#wire;
   }
 
   /** The endpoints this client was given. */
@@ -178,7 +198,7 @@ export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncD
 
   /** Releases every connection. A client this closed cannot be reused. */
   async close(): Promise<void> {
-    if (this.#ownsTransport) await this.#transport.close();
+    if (this.#ownsTransport) await this.#wire.close();
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
@@ -654,6 +674,25 @@ export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncD
     );
   }
 
+  /**
+   * @internal Runs a script with no wait for an election, for a caller with its own
+   * retry limit and failure policy. A request that did not reach a node still goes to
+   * another endpoint.
+   */
+  executeScriptWithoutWait(
+    script: Uint8Array,
+    options?: ExecuteScriptOptions,
+  ): Promise<ScriptResult> {
+    return this.#briefTransport.executeScript(
+      this.nextEndpoint(),
+      script,
+      options?.hash ?? null,
+      options?.parameters ?? null,
+      options?.priority ?? 'normal',
+      { signal: options?.signal },
+    );
+  }
+
   /** Opens a transaction session on one node. */
   async beginTransaction(
     options: TransactionOptions = {},
@@ -680,38 +719,55 @@ export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncD
   }
 
   /**
-   * Runs a transaction, starting a fresh one on every retryable conflict.
+   * Runs a transaction, and starts a fresh one when a retry can help.
    *
-   * The callback receives an open session and must finalize it. A conflict, a
-   * transient refusal or a lock it could not take starts the next attempt after a
-   * back-off; anything else is raised to the caller.
+   * The callback receives an open session and must finalize it. The next attempt starts
+   * after a back-off when the transaction lost against another one, when a node asked
+   * for a retry, or when a node stopped before the commit was sent. Anything else is
+   * raised to the caller. So is a commit whose decision is not known, because a second
+   * run could apply the transaction twice.
+   *
+   * The callback can run more than once, so keep other side effects out of it.
    */
   async withTransaction<T>(
     options: TransactionOptions,
     body: (session: TransactionSession, signal?: AbortSignal) => Promise<T>,
     call?: CallOptions,
   ): Promise<T> {
-    for (const backoff of decorrelatedJitterBackoff(50, 10)) {
+    const deadline = monotonicNow() + this.#options.retryTimeoutMs;
+    let conflicts = 0;
+
+    for (let attempt = 0; ; attempt++) {
       const session = await this.beginTransaction(options, call);
+      let failure: unknown;
 
       try {
         return await body(session, call?.signal);
       } catch (error) {
-        if (
-          isKeyValueCode(error, 'aborted') ||
-          isKeyValueCode(error, 'mustRetry') ||
-          isKeyValueCode(error, 'alreadyLocked')
-        ) {
-          await delay(Math.min(backoff, MAX_RETRYABLE_TRANSACTION_BACKOFF_MS), call?.signal);
-          continue;
+        if (isKeyValueCode(error, 'aborted') || isKeyValueCode(error, 'alreadyLocked')) {
+          if (++conflicts >= MAX_TRANSACTION_CONFLICTS) {
+            throw KahunaError.keyValue('Transaction aborted', 'aborted');
+          }
+        } else {
+          const temporary =
+            isKeyValueCode(error, 'mustRetry') ||
+            (!session.commitAttempted && classifyFailure(error) !== 'none');
+
+          if (!temporary || call?.signal?.aborted || monotonicNow() >= deadline) throw error;
         }
-        throw error;
+        failure = error;
       } finally {
         await session[Symbol.asyncDispose]();
       }
-    }
 
-    throw KahunaError.keyValue('Transaction aborted', 'aborted');
+      // A session that sent no commit can only expire, so its rollback needs no
+      // confirmation. After a commit, only a confirmed end of the transaction does.
+      const ended = session.status === 'rolledBack' || session.status === 'aborted';
+      if (session.commitAttempted && !ended) throw failure;
+
+      const ceiling = Math.min(MAX_RETRYABLE_TRANSACTION_BACKOFF_MS, 50 * 2 ** Math.min(attempt, 4));
+      await delay(ceiling * (0.5 + Math.random() * 0.5), call?.signal);
+    }
   }
 
   // ── Sequences ──────────────────────────────────────────────────────────────
@@ -1185,13 +1241,13 @@ export class KahunaClient implements EntryOwner, LockOwner, ScriptRunner, AsyncD
         this.#options.routingEndpointMap,
         this.#options.allowUnlistedRoutingEndpoints,
       ),
-      this.#transport,
+      this.#wire,
       () => this.nextEndpoint(),
       this.#options.routingMetadataLifetimeMs,
       this.#options.routingEndpointCooldownMs,
     );
 
-    this.#transport.routeSink = resolver;
+    this.#wire.routeSink = resolver;
     return resolver;
   }
 

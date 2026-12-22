@@ -14,6 +14,7 @@ Pass the options to the `KahunaClient` constructor.
 | `routeCacheCapacity` | `4096` | How many learned routes the client holds. |
 | `routeHintLifetimeMs` | `60_000` | How long a learned route is used before it is observed again. |
 | `routingEndpointCooldownMs` | `5_000` | How long a failed endpoint is held out of routing. |
+| `retryTimeoutMs` | `30_000` | How long the client repeats an operation that a node asked it to retry. See [Automatic retries](errors.md#automatic-retries). |
 | `upgradeUrls` | `false` | Keeps a lock handle on the node that served its acquisition. |
 | `defaultOperationTimeoutMs` | `30_000` | Deadline for a call whose caller passed no `AbortSignal`. See [Cancellation](errors.md#cancellation). |
 | `allowInsecureCertificateValidation` | `false` | Development only. See [TLS](#tls). |

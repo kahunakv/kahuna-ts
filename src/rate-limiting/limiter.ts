@@ -241,7 +241,9 @@ export abstract class KahunaRateLimiter implements AsyncDisposable {
   ): Promise<ScriptResult> {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.#runner.executeScript(script.bytes, { hash: script.hash, parameters, signal });
+        const options = { hash: script.hash, parameters, signal };
+        return await (this.#runner.executeScriptWithoutWait?.(script.bytes, options) ??
+          this.#runner.executeScript(script.bytes, options));
       } catch (error) {
         const retryable = isKeyValueCode(error, 'aborted') || isKeyValueCode(error, 'mustRetry');
         if (!retryable || attempt >= this.#maxRetries || signal?.aborted) throw error;

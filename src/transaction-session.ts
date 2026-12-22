@@ -96,6 +96,8 @@ export class TransactionSession implements AsyncDisposable {
 
   #finalizing: Promise<unknown> | null = null;
 
+  #commitAttempted = false;
+
   readonly #acquiredLocks = new Set<string>();
 
   readonly #acquiredPrefixLocks = new Set<string>();
@@ -127,6 +129,14 @@ export class TransactionSession implements AsyncDisposable {
    */
   get recordAnchorKey(): string | null {
     return this.#recordAnchorKey;
+  }
+
+  /**
+   * @internal True after a commit was sent. After that, a failure can hide a
+   * transaction that committed.
+   */
+  get commitAttempted(): boolean {
+    return this.#commitAttempted;
   }
 
   // ── Writes ─────────────────────────────────────────────────────────────────
@@ -419,6 +429,7 @@ export class TransactionSession implements AsyncDisposable {
     let commitTimestamp = HLC_ZERO;
 
     const committed = await this.finalize(async () => {
+      this.#commitAttempted = true;
       try {
         const outcome = await this.transport.commitTransaction(
           this.url,

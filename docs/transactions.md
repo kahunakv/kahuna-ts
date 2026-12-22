@@ -54,8 +54,8 @@ await session.commit();
 
 When `await using` disposes a session that did not commit, the session rolls back.
 
-`withTransaction` runs your function and starts a new transaction on each conflict
-that a retry can fix:
+`withTransaction` runs your function. It starts a new transaction after a conflict
+that a retry can fix, and after a node stopped before the commit was sent:
 
 ```ts
 await client.withTransaction({ locking: 'optimistic' }, async (session) => {
@@ -64,6 +64,10 @@ await client.withTransaction({ locking: 'optimistic' }, async (session) => {
   await session.commit();
 });
 ```
+
+Your function can run more than once, so keep other side effects out of it. When the
+decision of a commit is not known, `withTransaction` does not run your function again,
+and the error reaches you.
 
 A session can write a limited number of keys and hold a limited number of locks.
 See [Mutation limit](errors.md#mutation-limit).
@@ -80,9 +84,11 @@ the rollback. You do not need to do anything. `session.recordAnchorKey` returns 
 anchor. It is null while the transaction has no confirmed persistent write.
 
 The session sends every call to the endpoint that started it. If that endpoint is
-down, a commit fails with a connection error until the endpoint is up again.
+down, the client sends the commit to another endpoint. It repeats a commit that got no
+answer only when the session has a record anchor.
 
-If you commit again after the session is lost, the server gives one of these answers:
+When a commit reaches the cluster after the session is lost, the server gives one of
+these answers:
 
 - The transaction committed: `commit` returns `true`.
 - The transaction did not commit: `commit` fails with `aborted` and the class

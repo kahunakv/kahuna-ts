@@ -33,7 +33,7 @@ console.log(restarted.incarnation); // 1
 An update takes about one block lease of the server to return (5 seconds by
 default). The server waits until no node can give out a value from before the
 update. During this time, the sequence refuses requests
-with `mustRetry`.
+with `mustRetry`, and the client repeats them until the update ends.
 
 If you set the current value lower, values from before and after the update can
 repeat.

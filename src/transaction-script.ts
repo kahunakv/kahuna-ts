@@ -16,6 +16,19 @@ export interface ScriptRunner {
       signal?: AbortSignal;
     },
   ): Promise<ScriptResult>;
+
+  /**
+   * @internal Runs a script with no wait for an election, for a caller with its own
+   * retry limit and failure policy.
+   */
+  executeScriptWithoutWait?(
+    script: Uint8Array,
+    options?: {
+      hash?: string | null;
+      parameters?: readonly ScriptParameter[] | null;
+      signal?: AbortSignal;
+    },
+  ): Promise<ScriptResult>;
 }
 
 export interface ScriptRunOptions {

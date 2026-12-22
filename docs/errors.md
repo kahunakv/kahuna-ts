@@ -16,12 +16,45 @@ try {
   }
 }
 
-// The node is overloaded. Wait before you retry.
+// The node is overloaded, and the client does not repeat this one. Wait before you try again.
 if (isKeyValueCode(error, 'admissionRefused')) await backOff();
 ```
 
 An answer from the server is not an error. A write that a condition rejected, and
 a read of a key with no value, both return an entry with `success` false.
+
+### Automatic retries
+
+The client repeats an operation when a second run is safe, so you do not need a retry
+loop for an election or for a node that is down:
+
+- **A node does not answer.** The operation goes to the next endpoint at once. When no
+  endpoint answers, the client keeps trying for 5 seconds. Give the client every node
+  as an endpoint. With one endpoint it can only wait for that node.
+- **A node answers `mustRetry`.** The client sends the operation again until
+  `retryTimeoutMs` ends. An election is the usual cause.
+
+A connection can break after a request left. The client then does not know if the
+node ran it:
+
+| Operation | Repeated when the result is unknown |
+| --- | --- |
+| Reads and scans | Yes. A scan stops being repeated when it returned its first item. |
+| Lock acquire, extend and release | Yes. The owner token makes the second call safe. |
+| Sequence allocations | Yes. Without an idempotency key, values can be skipped. No value is returned twice. |
+| Commit and rollback | Yes, when the session has a [record anchor](transactions.md#when-the-session-node-is-lost). |
+| Other writes, deletes and scripts | No. The connection error reaches you. |
+
+A plain write is not repeated because the second run could overwrite a newer value of
+another client. If you get a connection error from a write, read the key before you
+write again, or write with `compareRevisionAndSet`.
+
+`updateSequence` is never repeated after a `mustRetry` answer.
+
+`setMany` and `deleteMany` send again only the items that a node refused.
+
+Set `retryTimeoutMs` to `0` to turn the waits off. Each operation then makes at most
+one attempt on each endpoint. An `AbortSignal` ends the repeats at any time.
 
 ### Mutation limit
 

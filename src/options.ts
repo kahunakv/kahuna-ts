@@ -57,6 +57,20 @@ export interface KahunaClientOptions extends SecurityOptions {
    */
   routingEndpointCooldownMs?: number;
 
+  /**
+   * How long the client repeats an operation that a node asked it to retry, for example
+   * while the nodes elect a leader, and the longest time it looks for a node that
+   * answers, in milliseconds.
+   *
+   * The client repeats an operation only when a second run is safe. A plain write whose
+   * connection failed after the request left is not repeated, and its failure reaches
+   * the caller. The `AbortSignal` of the call ends the repeats sooner.
+   *
+   * Zero turns the waits off: an operation then makes at most one attempt on each
+   * endpoint. Lock calls keep their own wait for an election.
+   */
+  retryTimeoutMs?: number;
+
   /** How long one routing-metadata map is kept before it is read again, in milliseconds. */
   routingMetadataLifetimeMs?: number;
 
@@ -110,6 +124,7 @@ export interface ResolvedOptions {
   readonly routeCacheCapacity: number;
   readonly routeHintLifetimeMs: number;
   readonly routingEndpointCooldownMs: number;
+  readonly retryTimeoutMs: number;
   readonly routingMetadataLifetimeMs: number;
   readonly routingEndpointMap: Readonly<Record<string, string>> | null;
   readonly allowUnlistedRoutingEndpoints: boolean;
@@ -134,6 +149,7 @@ export function resolveOptions(options: KahunaClientOptions): ResolvedOptions {
     routeCacheCapacity: options.routeCacheCapacity ?? 4096,
     routeHintLifetimeMs: options.routeHintLifetimeMs ?? 60_000,
     routingEndpointCooldownMs: options.routingEndpointCooldownMs ?? 5_000,
+    retryTimeoutMs: options.retryTimeoutMs ?? 30_000,
     routingMetadataLifetimeMs: options.routingMetadataLifetimeMs ?? 60_000,
     routingEndpointMap: options.routingEndpointMap ?? null,
     allowUnlistedRoutingEndpoints: options.allowUnlistedRoutingEndpoints ?? false,

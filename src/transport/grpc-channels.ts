@@ -106,6 +106,9 @@ export class GrpcChannelPool {
     const options: grpc.ClientOptions = {
       'grpc.max_receive_message_length': 64 * 1024 * 1024,
       'grpc.max_send_message_length': 64 * 1024 * 1024,
+      // The default grows to two minutes, and a node that is back would stay unused for
+      // that long.
+      'grpc.max_reconnect_backoff_ms': 5_000,
     };
 
     const built: ServiceClients = {
